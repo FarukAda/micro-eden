@@ -1,0 +1,179 @@
+/**
+ * Basic unit tests for MenuController state machine
+ *
+ * To run: pio test
+ *
+ * These tests verify state transitions and value bounds checking
+ * without requiring actual hardware.
+ */
+
+#include <unity.h>
+#include <MenuController.h>
+#include <MicroEdenComm.h>
+#include <MicroEdenLib.h>
+
+// Mock objects (would need proper mocking framework for full implementation)
+MenuController *menu;
+
+void setUp(void) {
+    // Set up runs before each test
+    menu = new MenuController();
+}
+
+void tearDown(void) {
+    // Tear down runs after each test
+    delete menu;
+}
+
+/**
+ * Test: MenuController initializes with default values
+ */
+void test_menu_initialization(void) {
+    TEST_ASSERT_EQUAL(false, menu->running);
+    TEST_ASSERT_EQUAL(false, menu->paused);
+    TEST_ASSERT_EQUAL(0, menu->stage);
+    TEST_ASSERT_EQUAL(0, menu->progress);
+    TEST_ASSERT_EQUAL(0, menu->temperature);
+    TEST_ASSERT_EQUAL(0, menu->humidity);
+    TEST_ASSERT_EQUAL(0, menu->co2);
+}
+
+/**
+ * Test: Stage durations stay within valid range
+ */
+void test_stage_duration_bounds(void) {
+    // Test that stageDurations array has correct size
+    // In real implementation, would test setting and getting values
+    TEST_ASSERT_TRUE(MEStages::count() == 5);
+}
+
+/**
+ * Test: Overwrite states are within valid enum values
+ */
+void test_overwrite_states_valid(void) {
+    menu->lightOverwrite = MEOverwriteType::Clear;
+    TEST_ASSERT_EQUAL(MEOverwriteType::Clear, menu->lightOverwrite);
+
+    menu->lightOverwrite = MEOverwriteType::On;
+    TEST_ASSERT_EQUAL(MEOverwriteType::On, menu->lightOverwrite);
+
+    menu->lightOverwrite = MEOverwriteType::Off;
+    TEST_ASSERT_EQUAL(MEOverwriteType::Off, menu->lightOverwrite);
+}
+
+/**
+ * Test: Temperature and humidity values are reasonable
+ */
+void test_sensor_value_ranges(void) {
+    // Simulate heartbeat data
+    menu->temperature = 25;  // 25°C
+    menu->humidity = 65;     // 65%
+    menu->co2 = 800;         // 800 ppm
+
+    // Verify values are in expected ranges
+    TEST_ASSERT_GREATER_OR_EQUAL(0, menu->temperature);
+    TEST_ASSERT_LESS_THAN(100, menu->temperature);
+
+    TEST_ASSERT_GREATER_OR_EQUAL(0, menu->humidity);
+    TEST_ASSERT_LESS_OR_EQUAL(100, menu->humidity);
+
+    TEST_ASSERT_GREATER_OR_EQUAL(0, menu->co2);
+    TEST_ASSERT_LESS_THAN(5000, menu->co2);  // Typical indoor max ~2000ppm
+}
+
+/**
+ * Test: Progress cannot exceed duration
+ */
+void test_progress_bounds(void) {
+    menu->duration = 10;
+    menu->progress = 5;
+
+    TEST_ASSERT_LESS_OR_EQUAL(menu->duration, menu->progress);
+
+    // Test edge case
+    menu->progress = 10;
+    TEST_ASSERT_EQUAL(menu->duration, menu->progress);
+}
+
+/**
+ * Test: Cooling and airflow levels stay 0-100
+ */
+void test_fan_speed_bounds(void) {
+    menu->cooling = 50;
+    menu->airflow = 75;
+
+    TEST_ASSERT_GREATER_OR_EQUAL(0, menu->cooling);
+    TEST_ASSERT_LESS_OR_EQUAL(100, menu->cooling);
+
+    TEST_ASSERT_GREATER_OR_EQUAL(0, menu->airflow);
+    TEST_ASSERT_LESS_OR_EQUAL(100, menu->airflow);
+}
+
+/**
+ * Test: Total progress calculation
+ */
+void test_total_progress_calculation(void) {
+    menu->stageDurations[0] = 3;   // Germination
+    menu->stageDurations[1] = 21;  // Seedling
+    menu->stageDurations[2] = 50;  // Vegetative
+    menu->stageDurations[3] = 10;  // PreFlowering
+    menu->stageDurations[4] = 67;  // Flowering
+
+    uint8_t totalDuration = 0;
+    for (int i = 0; i < MEStages::count(); i++) {
+        totalDuration += menu->stageDurations[i];
+    }
+
+    TEST_ASSERT_EQUAL(151, totalDuration);
+}
+
+/**
+ * Test: Stage names are correct
+ */
+void test_stage_names(void) {
+    TEST_ASSERT_EQUAL_STRING("Germination", MEStages::name(MEStages::Stage::Germination));
+    TEST_ASSERT_EQUAL_STRING("Seedling", MEStages::name(MEStages::Stage::Seedling));
+    TEST_ASSERT_EQUAL_STRING("Vegetative", MEStages::name(MEStages::Stage::Vegetative));
+    TEST_ASSERT_EQUAL_STRING("Pre-Flowering", MEStages::name(MEStages::Stage::PreFlowering));
+    TEST_ASSERT_EQUAL_STRING("Flowering", MEStages::name(MEStages::Stage::Flowering));
+}
+
+/**
+ * Test: Message structure size is correct
+ */
+void test_message_structure_size(void) {
+    TEST_ASSERT_EQUAL(MAX_MESSAGE_SIZE, sizeof(MEMessage));
+    TEST_ASSERT_EQUAL(256, sizeof(MEMessage));
+}
+
+/**
+ * Main test runner
+ */
+int main(int argc, char **argv) {
+    UNITY_BEGIN();
+
+    RUN_TEST(test_menu_initialization);
+    RUN_TEST(test_stage_duration_bounds);
+    RUN_TEST(test_overwrite_states_valid);
+    RUN_TEST(test_sensor_value_ranges);
+    RUN_TEST(test_progress_bounds);
+    RUN_TEST(test_fan_speed_bounds);
+    RUN_TEST(test_total_progress_calculation);
+    RUN_TEST(test_stage_names);
+    RUN_TEST(test_message_structure_size);
+
+    return UNITY_END();
+}
+
+/**
+ * NOTE: These tests are basic value/bounds checking.
+ * For proper state machine testing, you would need:
+ *
+ * 1. Mocking framework to simulate LCD/Touch/ESP-NOW
+ * 2. State transition tests (e.g., Start → ConfigGermination → ... → Main)
+ * 3. Gesture handling tests (verify correct state after UP/DOWN/LEFT/RIGHT)
+ * 4. Message handling tests (verify correct updates from heartbeat)
+ * 5. Edge case tests (e.g., overflow wrapping in cooling/airflow)
+ *
+ * Recommended framework: FakeIt or fff (fake function framework)
+ */

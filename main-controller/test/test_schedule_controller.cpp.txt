@@ -1,0 +1,246 @@
+#include <Arduino.h>
+#include <unity.h>
+#include "../lib/ScheduleController/ScheduleController.h"
+#include "../lib/MicroEdenCommon/MicroEdenStages.h"
+
+// Mock RtcTime helper
+RtcTime makeTime(uint16_t year, uint8_t month, uint8_t day, uint8_t hours = 0) {
+    RtcTime t;
+    t.year = year;
+    t.month = month;
+    t.day = day;
+    t.hours = hours;
+    t.minutes = 0;
+    t.seconds = 0;
+    t.day_of_week = 1;
+    return t;
+}
+
+void test_schedule_initialization(void) {
+    ScheduleController controller;
+
+    TEST_ASSERT_FALSE(controller.currentSchedule.running);
+    TEST_ASSERT_FALSE(controller.currentSchedule.paused);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.stage);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.progress);
+}
+
+void test_schedule_start(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+
+    // Start schedule with option indices (1 = typical duration for each stage)
+    ScheduleInput input = {1, 1, 1, 1, 1};  // Typical durations
+    controller.start(startDate, input);
+
+    TEST_ASSERT_TRUE(controller.currentSchedule.running);
+    TEST_ASSERT_FALSE(controller.currentSchedule.paused);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.stage);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.progress);
+
+    // Check stage 0 (Germination) duration from typical option (index 1)
+    TEST_ASSERT_EQUAL_UINT8(3, controller.currentSchedule.duration);
+
+    // Check total duration (typical: 3+21+50+10+67 = 151 days)
+    TEST_ASSERT_EQUAL_UINT8(151, controller.currentSchedule.totalDuration);
+
+    // Check stage conditions for Germination
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.lightHours);  // No light during germination
+    TEST_ASSERT_EQUAL_UINT8(22, controller.currentSchedule.minTempC);
+    TEST_ASSERT_EQUAL_UINT8(26, controller.currentSchedule.maxTempC);
+}
+
+void test_schedule_stop(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};
+
+    controller.start(startDate, input);
+    TEST_ASSERT_TRUE(controller.currentSchedule.running);
+
+    controller.stop();
+    TEST_ASSERT_FALSE(controller.currentSchedule.running);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.progress);
+}
+
+void test_schedule_pause_resume(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};
+
+    controller.start(startDate, input);
+    TEST_ASSERT_FALSE(controller.currentSchedule.paused);
+
+    controller.pause();
+    TEST_ASSERT_TRUE(controller.currentSchedule.paused);
+
+    controller.resume();
+    TEST_ASSERT_FALSE(controller.currentSchedule.paused);
+}
+
+void test_schedule_progress(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1, 0);
+    ScheduleInput input = {1, 1, 1, 1, 1};  // 3 day germination
+
+    controller.start(startDate, input);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.progress);
+
+    // Progress to day 2
+    RtcTime day2 = makeTime(2025, 1, 2, 0);
+    controller.progressSchedule(day2);
+    TEST_ASSERT_EQUAL_UINT8(1, controller.currentSchedule.progress);
+    TEST_ASSERT_EQUAL_UINT8(1, controller.currentSchedule.totalProgress);
+
+    // Same day should not progress
+    RtcTime day2_later = makeTime(2025, 1, 2, 12);
+    controller.progressSchedule(day2_later);
+    TEST_ASSERT_EQUAL_UINT8(1, controller.currentSchedule.progress);
+
+    // Progress to day 3
+    RtcTime day3 = makeTime(2025, 1, 3, 0);
+    controller.progressSchedule(day3);
+    TEST_ASSERT_EQUAL_UINT8(2, controller.currentSchedule.progress);
+    TEST_ASSERT_EQUAL_UINT8(2, controller.currentSchedule.totalProgress);
+}
+
+void test_schedule_stage_transition(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};  // 3 days germination, then 21 days seedling
+
+    controller.start(startDate, input);
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.stage);  // Germination
+    TEST_ASSERT_EQUAL_UINT8(3, controller.currentSchedule.duration);
+
+    // Progress through 3 days of germination
+    for (int day = 1; day <= 3; day++) {
+        RtcTime currentDay = makeTime(2025, 1, day + 1);
+        controller.progressSchedule(currentDay);
+    }
+
+    // Should now be in seedling stage
+    TEST_ASSERT_EQUAL_UINT8(1, controller.currentSchedule.stage);  // Seedling
+    TEST_ASSERT_EQUAL_UINT8(0, controller.currentSchedule.progress);  // Reset for new stage
+    TEST_ASSERT_EQUAL_UINT8(21, controller.currentSchedule.duration);  // Seedling duration
+    TEST_ASSERT_EQUAL_UINT8(3, controller.currentSchedule.totalProgress);  // Total progress
+
+    // Check seedling conditions
+    TEST_ASSERT_EQUAL_UINT8(20, controller.currentSchedule.lightHours);
+    TEST_ASSERT_EQUAL_UINT8(20, controller.currentSchedule.minTempC);
+    TEST_ASSERT_EQUAL_UINT8(25, controller.currentSchedule.maxTempC);
+}
+
+void test_schedule_completion(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {0, 0, 0, 0, 0};  // Minimum durations: 0+14+36+6+42 = 98 days
+
+    controller.start(startDate, input);
+    TEST_ASSERT_EQUAL_UINT8(98, controller.currentSchedule.totalDuration);
+
+    // Fast forward through entire schedule
+    for (int day = 1; day <= 99; day++) {
+        RtcTime currentDay = makeTime(2025, 1, day + 1);
+        controller.progressSchedule(currentDay);
+    }
+
+    // Schedule should stop when complete
+    TEST_ASSERT_FALSE(controller.currentSchedule.running);
+}
+
+void test_update_progress_forward(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};
+
+    controller.start(startDate, input);
+    controller.currentSchedule.progress = 5;
+    controller.currentSchedule.totalProgress = 5;
+
+    // Update progress forward
+    controller.updateProgress(10);
+    TEST_ASSERT_EQUAL_UINT8(10, controller.currentSchedule.progress);
+    TEST_ASSERT_EQUAL_UINT8(10, controller.currentSchedule.totalProgress);
+}
+
+void test_update_progress_backward(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};
+
+    controller.start(startDate, input);
+
+    // Manually set to stage 2 (vegetative) with some progress
+    controller.currentSchedule.stage = 2;
+    controller.currentSchedule.progress = 15;
+    controller.currentSchedule.totalProgress = 3 + 21 + 15;  // germination + seedling + vegetative progress
+
+    // Update progress backwards (should recalculate total)
+    controller.updateProgress(5);
+    TEST_ASSERT_EQUAL_UINT8(5, controller.currentSchedule.progress);
+    TEST_ASSERT_EQUAL_UINT8(3 + 21 + 5, controller.currentSchedule.totalProgress);
+}
+
+void test_is_light_time(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};
+
+    controller.start(startDate, input);
+
+    // Germination has 0 light hours
+    RtcTime morning = makeTime(2025, 1, 1, 8);
+    TEST_ASSERT_FALSE(controller.isLightTime(morning));
+
+    // Move to seedling stage (20 hours light)
+    controller.currentSchedule.stage = 1;
+    controller.currentSchedule.lightHours = 20;
+
+    RtcTime hour5 = makeTime(2025, 1, 1, 5);
+    TEST_ASSERT_TRUE(controller.isLightTime(hour5));  // Within 20 hours
+
+    RtcTime hour22 = makeTime(2025, 1, 1, 22);
+    TEST_ASSERT_FALSE(controller.isLightTime(hour22));  // After 20 hours
+}
+
+void test_schedule_update(void) {
+    ScheduleController controller;
+    RtcTime startDate = makeTime(2025, 1, 1);
+    ScheduleInput input = {1, 1, 1, 1, 1};
+
+    controller.start(startDate, input);
+    uint8_t originalTotal = controller.currentSchedule.totalDuration;
+
+    // Update with different durations (using actual day values, not indices)
+    ScheduleInput newInput = {5, 28, 64, 14, 92};
+    controller.update(newInput);
+
+    // Total duration should be recalculated
+    TEST_ASSERT_EQUAL_UINT8(5 + 28 + 64 + 14 + 92, controller.currentSchedule.totalDuration);
+    TEST_ASSERT_NOT_EQUAL(originalTotal, controller.currentSchedule.totalDuration);
+}
+
+void setup() {
+    delay(2000);  // Service delay for serial monitor
+
+    UNITY_BEGIN();
+
+    RUN_TEST(test_schedule_initialization);
+    RUN_TEST(test_schedule_start);
+    RUN_TEST(test_schedule_stop);
+    RUN_TEST(test_schedule_pause_resume);
+    RUN_TEST(test_schedule_progress);
+    RUN_TEST(test_schedule_stage_transition);
+    RUN_TEST(test_schedule_completion);
+    RUN_TEST(test_update_progress_forward);
+    RUN_TEST(test_update_progress_backward);
+    RUN_TEST(test_is_light_time);
+    RUN_TEST(test_schedule_update);
+
+    UNITY_END();
+}
+
+void loop() {
+    // Nothing to do here
+}
